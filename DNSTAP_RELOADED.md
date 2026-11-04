@@ -106,7 +106,7 @@ _This is something of a biased random walk, two steps forward and one step back.
 does the data actually look like?
 
 ```
-cd examples; cp configuration_sample.py configuration.py; ./dnstap2json.py /tmp/dnstap
+cd examples; ./dnstap2json.py /tmp/dnstap
 ```
 
 ...assuming that `/tmp/dnstap` is the unix socket Dnstap data is being written to.
