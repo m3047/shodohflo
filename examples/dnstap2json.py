@@ -471,7 +471,7 @@ class InvalidAddress(Exception):
     pass
 
 class CNAMEMapping(object):
-    """A cache of recent CNAME / SVCB mappings.
+    """A cache of recent CNAME / SVCB mappings, keyed by client and name.
     
     NOTE: We patch this into the JSONMapper when it is allocated in DnsTap.__init__().
     
@@ -504,7 +504,7 @@ class CNAMEMapping(object):
             raise InvalidFQDN('Invalid {} FQDN {}'.format(rdatatype.to_text(rdtype), fqdn))
         return
         
-    def add(self, map_from, map_to, rdtype):
+    def add(self, map_from, map_to, rdtype, client=None):
         """Validates the values before adding to the mapping."""
         self.valid_fqdn( map_from, rdtype )
         for item in map_to:
@@ -514,28 +514,32 @@ class CNAMEMapping(object):
                 self.valid_fqdn( item, rdtype )
         
         now = time()
-        self.forward[map_from] = ( map_to, rdtype )
+        # Keep one eviction queue so MAX_CACHE is a global limit across clients.
+        key = (client, map_from)
+        forward = (map_to, rdtype)
+        reverse = (map_from, rdtype)
+        self.forward[key] = forward
         for fqdn in map_to:
-            self.reverse[fqdn] = ( map_from, rdtype )
-        self.mappings.appendleft( (map_from, map_to, now) ) # at the left end
+            self.reverse[client, fqdn] = reverse
+        self.mappings.appendleft((now, key, forward, reverse))
         cutoff_time = now - self.CACHE_TIME
-        while ( len(self.mappings)
-            and ( self.mappings[-1][2] < cutoff_time or len(self.mappings) > self.MAX_CACHE )
-              ):
-            remove = self.mappings.pop()                             # at the right end
-            if remove[0] in self.forward:
-                del self.forward[ remove[0] ]
-            for fqdn in remove[1]:
-                if fqdn in self.reverse:
-                    del self.reverse[ fqdn ]
+        while self.mappings and (self.mappings[-1][0] < cutoff_time or len(self.mappings) > self.MAX_CACHE):
+            _, old_key, old_forward, old_reverse = self.mappings.pop()
+            # An older observation must not evict a more recent mapping.
+            if self.forward.get(old_key) is old_forward:
+                del self.forward[old_key]
+            for fqdn in old_forward[0]:
+                target = (old_key[0], fqdn)
+                if self.reverse.get(target) is old_reverse:
+                    del self.reverse[target]
         return
     
     def __str__(self):
         """Amateurish for anything except debugging."""
         return 'Mappings: {}\nForward:\n    {}\nReverse:\n    {}'.format(
                         len(self.mappings),
-                        '\n    '.join( '{:<30s} {}'.format(k,v) for k,v in sorted(self.forward.items()) ),
-                        '\n    '.join( '{:<30s} {}'.format(k,v) for k,v in sorted(self.reverse.items()) )
+                        '\n    '.join( '{:<30s} {}'.format(str(k),v) for k,v in sorted(self.forward.items(), key=str) ),
+                        '\n    '.join( '{:<30s} {}'.format(str(k),v) for k,v in sorted(self.reverse.items(), key=str) )
                     )
     
 class FieldMapping(object):
@@ -686,6 +690,8 @@ class JSONMapper(object):
         if response.rcode() == rcode.NXDOMAIN:
             return [ [question] ], 0
         
+        # Only infer missing links from responses seen for this client.
+        client = packet.field('query_address')[1]
         # Build a mapping of the rrsets.
         try:
             for rrset in response.answer:
@@ -717,9 +723,9 @@ class JSONMapper(object):
                             self.warned_svcb = True
                             logging.warning('dnspython implementation of SVCB not supported. rdata type: {}'.format(rrset[0].__class__.__name__))
                     if targets:
-                        self.mapping.add( rrset.name.to_text().lower(), targets, rrset.rdtype )
+                        self.mapping.add( rrset.name.to_text().lower(), targets, rrset.rdtype, client )
                 elif  rrset.rdtype in self.NOT_SVCB_COMPATIBLE:
-                    self.mapping.add( rrset.name.to_text().lower(), [ rr.to_text().lower() for rr in rrset ], rrset.rdtype )
+                    self.mapping.add( rrset.name.to_text().lower(), [ rr.to_text().lower() for rr in rrset ], rrset.rdtype, client )
         except (InvalidFQDN, InvalidAddress) as e:
             raise type(e)('Query {} ({}): {}'.format( question, rdatatype.to_text(qtype), e ))
         
@@ -739,11 +745,11 @@ class JSONMapper(object):
 
         # Was this a short circuit query? Backfill.
         fqdn = question
-        while fqdn in self.mapping.reverse:
+        while (client, fqdn) in self.mapping.reverse:
             if fqdn in seen:
                 break
             seen.add( fqdn )
-            parent = self.mapping.reverse[ fqdn ][0]
+            parent = self.mapping.reverse[client, fqdn][0]
             chain.insert( 0, [ parent ] )
             fqdn = parent
         
@@ -752,9 +758,10 @@ class JSONMapper(object):
         # Now search forward.
         while names:
             name = names.pop(0)
-            if name in self.mapping.forward:
-                rr_values = [ rr.lower() for rr in self.mapping.forward[name][0] ]
-                rdtype = self.mapping.forward[name][1]
+            mapping = self.mapping.forward.get((client, name))
+            if mapping is not None:
+                rr_values = [ rr.lower() for rr in mapping[0] ]
+                rdtype = mapping[1]
                 if rdtype in self.SVCB_COMPATIBLE_OR_CNAME:
                     for rr in rr_values:
                         if rr in seen:
