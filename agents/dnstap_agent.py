@@ -175,13 +175,13 @@ class MyMapper(JSONMapper):
         if not len(message.answer):
             return False
 
-        # Rudimentary deduplication such that a qname + rdtype is emitted no more than
-        # once every DEDUPLICATION_SECONDS.
+        # Suppress repeated questions from the same client within this window.
         now = time()
         if self.last_dedupe_rotation < (now - DNSTAP_DEDUPLICATION_SECONDS):
             self.last_dedupe_rotation = now
             self.deduplicate = set()
-        query = ( message.question[0].name.to_text().lower(), message.question[0].rdtype )
+        query = ( packet.field('query_address')[1], message.question[0].name.to_text().lower(),
+                  message.question[0].rdtype )
         if query in self.deduplicate:
             return False
         self.deduplicate.add( query )
