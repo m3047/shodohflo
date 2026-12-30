@@ -30,8 +30,7 @@ DNSTAP_STATS = None
 # rather than staying alive and spamming the log.
 #DNSTAP_EXIT_ON_PERSISTENT_FAILURE = True
 
-# dnstap_agent: Limits events for a given qname + rdtype to no more than once per this
-# number of seconds.
+# dnstap_agent: Deduplication window in seconds for each client + qname + rdtype.
 #DNSTAP_DEDUPLICATION_SECONDS = 1
 
 # Strings to ignore in DNS traffic. Should be lowercased. Intended use is for stems,

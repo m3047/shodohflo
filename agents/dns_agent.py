@@ -394,6 +394,8 @@ class Consumer(asyncio.DatagramProtocol):
                 self.last_id.put( peer_address, message[field] )
             field = 'chain'
             chain = message[field]
+            if not isinstance(chain, list) or not chain:
+                return
             for i in range(len(chain)):
                 fqdn = chain[i]
                 if fqdn[-1] != '.':
@@ -404,10 +406,8 @@ class Consumer(asyncio.DatagramProtocol):
             if 'address' in message:
                 message[field] = ip_address(message[field])
                 chain.append(str(message[field]))
-            else:
-                # Silently drop CNAME-only (non-terminal) replies, they will be picked up
-                # by backward or forward fill, and we'll see them when we get a message with
-                # the actual answer.
+            elif message['status'] != 'NXDOMAIN':
+                # NXDOMAIN has no address. Keep dropping incomplete positive replies.
                 return
             field = 'client'
             message[field] = str(ip_address(message[field]))
